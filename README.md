@@ -291,7 +291,7 @@ box needs hardening before it holds your mail. Both are in
 
 ## The tools
 
-Eleven tools, all read-only:
+Twelve tools, with read-only access to email:
 
 | Tool | What it does |
 |---|---|
@@ -306,6 +306,7 @@ Eleven tools, all read-only:
 | `refresh` | Sync every folder of one account or all accounts now, then reindex. Waits up to 20 seconds; if the pass is still running it says so. |
 | `status` | Sync health per account: first-sync completion, last sync, messages indexed, errors and backoff. |
 | `attachment` | One attachment or MIME part of a message, by part number from `show`. Images inline, text (JSON and XML included) as a marked block, other binaries as a signed download link. |
+| `attachment_text` | Extract native PDF text or OCR PDF pages and BMP/JPEG/PNG attachments locally, using Romanian and English. Returns page and extraction method; no download link needed. |
 
 `search`, `ids`, `files` and `count` take a notmuch query (`from:`, `to:`,
 `subject:`, `tag:`, `folder:`, `date:2026-01-01..2026-06-30`, combined with
@@ -434,3 +435,9 @@ order of how much each buys you.
 - [Upgrading from 0.4.x](docs/upgrading.md).
 - [Design spec](docs/specs/2026-08-19-your-mail-mcp-design.md) and
   [the survey of email MCP servers](docs/research/email-mcp-landscape.md).
+
+### Local document extraction (ITLS fork)
+
+`attachment_text` takes a message `id` and MIME `part` from `show`. PDF options: `start_page` (default 1), `page_count` (default 3, max 10), and `ocr` (`auto`, `never`, `always`). Auto uses native PDF text first and OCR on pages with fewer than 20 letters/digits; use `always` for mixed image/text pages. Image OCR supports BMP, JPEG and PNG. Results label the page and method; verify OCR numbers and names against the original. `offset` and `limit` page the response for an unchanged selection. Subsequent PDF page ranges use `start_page`. Junk/trash are excluded by default.
+
+Extraction is on demand, local and ephemeral: no attachment index or cache, no changes to Maildir, Xapian, OAuth or IMAP. One concurrent extraction, 20 MiB input, 20 megapixel source images, a 60-second deadline, bounded command output, and a 2000px PDF raster edge. The native parsers are not a separate security sandbox; keep the image patched and use container resource limits appropriate to the deployment. Bare-metal installs need Poppler (`pdfinfo`, `pdftotext`, `pdftoppm`), Tesseract and Romanian/English language data for OCR.

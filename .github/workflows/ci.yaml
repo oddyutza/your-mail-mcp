@@ -17,6 +17,9 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race -count=1 ./...
+      - name: Install document extraction test tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends notmuch poppler-utils tesseract-ocr tesseract-ocr-ron tesseract-ocr-eng
+      - run: go test -race -count=1 -run '^TestAttachmentText' -v ./...
       # The live test builds the image and runs it against a real IMAP
       # server. It is the only thing that exercises the container's own
       # toolchain, which is where the defects the unit suite cannot see

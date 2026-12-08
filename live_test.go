@@ -265,8 +265,8 @@ func TestLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 11 {
-		t.Errorf("tool count = %d, want 11", len(tools.Tools))
+	if len(tools.Tools) != 12 {
+		t.Errorf("tool count = %d, want 12", len(tools.Tools))
 	}
 
 	if out := call("search", map[string]any{"query": "deployment"}); !strings.Contains(out, "deployment window") {

@@ -37,8 +37,8 @@ func TestToolAnnotationsDescribeSideEffects(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(tools.Tools) != 11 {
-				t.Fatalf("got %d tools, want 11", len(tools.Tools))
+			if len(tools.Tools) != 12 {
+				t.Fatalf("got %d tools, want 12", len(tools.Tools))
 			}
 			for _, tool := range tools.Tools {
 				a := tool.Annotations
