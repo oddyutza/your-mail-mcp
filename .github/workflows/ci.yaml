@@ -24,7 +24,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends isync notmuch w3m util-linux sqlite3 poppler-utils tesseract-ocr tesseract-ocr-ron tesseract-ocr-eng
       - run: go vet ./...
       - run: go test -count=1 ./...
-      # The live test builds the image and runs it against a real IMAP
+      # The live test starts GreenMail first, then builds the image against a real IMAP
       # server. It is the only thing that exercises the container's own
       # toolchain, which is where the defects the unit suite cannot see
       # have actually lived.

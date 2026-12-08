@@ -20,6 +20,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/smtp"
 	"net/url"
@@ -75,9 +76,25 @@ func seed(t *testing.T, id, from, subject, body string, html bool) {
 // inbox over SMTP.
 func seedRaw(t *testing.T, from, msg string) {
 	t.Helper()
-	if err := smtp.SendMail(liveSMTP, nil, from, []string{"tester"}, []byte(msg)); err != nil {
-		t.Fatalf("seeding from %s: %v", from, err)
-	}
+	// The fixture is isolated on loopback and uses synthetic mail only.
+	// GreenMail advertises STARTTLS with a self-signed certificate that
+	// has no IP SAN. Use explicit SMTP commands on the plain fixture port
+	// instead of SendMail's opportunistic STARTTLS. No product TLS code
+	// or certificate validation is changed.
+	conn, err := net.DialTimeout("tcp", liveSMTP, 5*time.Second)
+	if err != nil { t.Fatalf("seeding from %s: %v", from, err) }
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(15*time.Second)); err != nil { t.Fatal(err) }
+	c, err := smtp.NewClient(conn, "127.0.0.1")
+	if err != nil { t.Fatal(err) }
+	defer c.Close()
+	if err = c.Mail(from); err != nil { t.Fatal(err) }
+	if err = c.Rcpt("tester"); err != nil { t.Fatal(err) }
+	w, err := c.Data()
+	if err != nil { t.Fatal(err) }
+	if _, err = io.WriteString(w, msg); err != nil { t.Fatal(err) }
+	if err = w.Close(); err != nil { t.Fatal(err) }
+	if err = c.Quit(); err != nil { t.Fatal(err) }
 }
 
 // onGreenMail runs fn in a logged-in IMAP session on the test server. The
@@ -182,7 +199,6 @@ func TestLive(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker is not installed")
 	}
-	liveCompose(t, "up", "-d", "--build")
 	t.Cleanup(func() {
 		if t.Failed() {
 			// Teardown destroys the evidence, so capture it first.
@@ -194,29 +210,30 @@ func TestLive(t *testing.T) {
 		liveCompose(t, "down", "-v")
 	})
 
-	// Two services have to come up: ours is ready when its metadata answers,
-	// and GreenMail — a JVM, much slower to boot — when SMTP answers its
-	// banner. Seeding before the second is ready fails with a bare EOF.
+	// Start and probe the fixture before the MCP daemon's first sync.
+	liveCompose(t, "up", "-d", "greenmail")
 	deadline := time.Now().Add(3 * time.Minute)
-	for {
-		resp, err := http.Get(liveBase + "/.well-known/oauth-authorization-server")
-		if err == nil && resp.StatusCode == 200 {
-			resp.Body.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("server never became ready")
-		}
-		time.Sleep(2 * time.Second)
-	}
 	for {
 		c, err := smtp.Dial(liveSMTP)
 		if err == nil {
 			c.Close()
-			break
+			if err := onGreenMail(func(*imapclient.Client) error { return nil }); err == nil { break }
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("GreenMail SMTP never became ready")
+			t.Fatal("GreenMail SMTP/IMAP never became ready")
+		}
+		time.Sleep(2 * time.Second)
+	}
+	liveCompose(t, "up", "-d", "--build", "your-mail-mcp")
+	deadline = time.Now().Add(3 * time.Minute)
+	for {
+		resp, err := http.Get(liveBase + "/.well-known/oauth-authorization-server")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 { break }
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("server never became ready")
 		}
 		time.Sleep(2 * time.Second)
 	}
@@ -431,6 +448,29 @@ func TestLive(t *testing.T) {
 		t.Fatalf("downloaded %d bytes, want the %d-byte part intact", len(body), len(pdf))
 	}
 
+	// Exercise the actual shipped Poppler, Tesseract, SQLite and Notmuch
+	// over authenticated MCP, not just the host-installed tools.
+	seedRaw(t, "documents@example.com", "From: documents@example.com\r\nTo: tester\r\nSubject: native document\r\n"+
+		"Message-ID: <document-live@example.com>\r\nDate: "+time.Now().UTC().Format(time.RFC1123Z)+"\r\n"+
+		"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=DOC\r\n\r\n"+
+		"--DOC\r\nContent-Type: text/plain\r\n\r\nSee attached.\r\n"+
+		"--DOC\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=official.pdf\r\n"+
+		"Content-Transfer-Encoding: base64\r\n\r\n"+base64.StdEncoding.EncodeToString(documentFixturePDF())+"\r\n--DOC--\r\n")
+	call("refresh", map[string]any{"account":"testbox"})
+	documentDeadline:=time.Now().Add(time.Minute)
+	for !strings.Contains(call("ids",map[string]any{"query":"id:document-live@example.com"}),"document-live@example.com"){
+		if time.Now().After(documentDeadline){t.Fatal("document fixture never arrived")}
+		time.Sleep(time.Second)
+	}
+	for _, mode:=range []string{"never","always"}{
+		got:=call("attachment_text",map[string]any{"id":"document-live@example.com","part":3,"ocr":mode,"page_count":1})
+		if !strings.Contains(got,"1234567"){t.Fatalf("attachment_text %s: %s",mode,got)}
+	}
+	got:=call("search_attachments",map[string]any{"text":"1234567","query":"from:documents@example.com"})
+	if !strings.Contains(got,"document-live@example.com"){t.Fatalf("attachment search: %s",got)}
+	got=call("attachment_index_status",map[string]any{})
+	if !strings.Contains(got,"unique_ranges"){t.Fatalf("attachment index status: %s",got)}
+
 	if st := call("status", map[string]any{}); !strings.Contains(st, "full mirror") {
 		t.Fatalf("status does not report the mirror state:\n%s", st)
 	}
@@ -439,8 +479,8 @@ func TestLive(t *testing.T) {
 	// docker exec, and the bridge answers tools/list over the socket.
 	bridged := mcpOverStdin(t, exec.Command("docker", "compose", "-p", "ymm-live", "-f", "testdata/live/compose.live.yaml",
 		"exec", "-T", "your-mail-mcp", "your-mail-mcp", "stdio"))
-	if got := strings.Count(bridged, `"name":"`); got < 11 {
-		t.Fatalf("want at least 11 tool names over the docker exec bridge, got %d:\n%s", got, bridged)
+	if got := strings.Count(bridged, `"name":"`); got < 15 {
+		t.Fatalf("want at least 15 tool names over the docker exec bridge, got %d:\n%s", got, bridged)
 	}
 }
 
