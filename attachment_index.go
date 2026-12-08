@@ -121,8 +121,8 @@ type documentSearchArgs struct {
 	Text string `json:"text" jsonschema:"Words to match in extracted attachment contents, accent insensitive. All words must match."`
 	Phrase bool `json:"phrase,omitempty" jsonschema:"Match the whole text as a phrase instead of ANDing words."`
 	Query string `json:"query,omitempty" jsonschema:"Optional Notmuch mail filter, e.g. from:office@example.com and date:2023..2026."`
-	Account string `json:"account,omitempty"`
-	IncludeExcluded bool `json:"include_excluded,omitempty"`
+	Account string `json:"account,omitempty" jsonschema:"Restrict to a configured mail account; omit to search all accounts."`
+	IncludeExcluded bool `json:"include_excluded,omitempty" jsonschema:"Include otherwise excluded junk and trash folders only when explicitly requested."`
 	Limit int `json:"limit,omitempty" jsonschema:"Maximum candidates per request, default 10, maximum 20."`
 	Offset int `json:"offset,omitempty" jsonschema:"Candidate offset returned by the previous request."`
 }
@@ -193,14 +193,14 @@ func (s *Server) searchAttachmentsTool(ctx context.Context,_ *mcp.CallToolReques
 }
 
 type documentCursor struct {
-	Offset int `json:"message_offset"`
-	MessageID string `json:"message_id,omitempty"`
-	Part int `json:"part"`
-	Page int `json:"start_page"`
+	Offset int `json:"message_offset" jsonschema:"Message position in the previous scan."`
+	MessageID string `json:"message_id,omitempty" jsonschema:"Message ID from the previous cursor."`
+	Part int `json:"part" jsonschema:"Next MIME part to process."`
+	Page int `json:"start_page" jsonschema:"Next PDF page to process."`
 }
 type documentIndexArgs struct {
 	Query string `json:"query" jsonschema:"Explicit Notmuch mail query, e.g. from:office@example.com. Use * only to scan the entire archive."`
-	Account string `json:"account,omitempty"`
+	Account string `json:"account,omitempty" jsonschema:"Restrict to a configured mail account; omit to search all accounts."`
 	Cursor documentCursor `json:"cursor,omitempty" jsonschema:"Pass next_cursor from the previous call, with the same query and account."`
 	// Internal only: the automatic worker supplies a stable snapshot ID.
 	snapshotID string

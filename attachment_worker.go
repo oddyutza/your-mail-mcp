@@ -58,9 +58,19 @@ func saveDocumentState(path string, state automaticDocumentCursor) error {
 func documentRevision(raw []byte)(uint64,string,error){
 	fields:=strings.Fields(string(raw))
 	if len(fields)!=3{return 0,"",fmt.Errorf("unexpected notmuch count --lastmod output")}
-	n,err:=strconv.ParseUint(fields[1],10,64)
-	if err!=nil||fields[2]==""{return 0,"",fmt.Errorf("invalid notmuch database revision")}
-	return n,fields[2],nil
+	// Notmuch prints count, UUID, revision. Accept the alternate numeric
+	// field order as well, but require a nonnumeric UUID.
+	if _,err:=strconv.ParseUint(fields[0],10,64);err!=nil{return 0,"",fmt.Errorf("invalid notmuch message count")}
+	for _,pair:=range [][2]int{{2,1},{1,2}}{
+		n,err:=strconv.ParseUint(fields[pair[0]],10,64)
+		uuid:=fields[pair[1]]
+		if err==nil && len(uuid)==36 && strings.Count(uuid,"-")==4{
+			valid:=true
+			for _,r:=range uuid{if !strings.ContainsRune("0123456789abcdefABCDEF-",r){valid=false;break}}
+			if valid{return n,uuid,nil}
+		}
+	}
+	return 0,"",fmt.Errorf("invalid notmuch database revision")
 }
 
 func (s *Server) documentCurrentRevision(ctx context.Context,dir string)(uint64,string,error){
