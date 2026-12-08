@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -74,7 +75,18 @@ func (b *documentBuffer) Write(p []byte) (int, error) {
 }
 
 func documentCommand(ctx context.Context, dir string, env []string, cap int, name string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+	// Linux native parsers run with per-process resource ceilings. This is
+	// defense in depth, not a filesystem or network sandbox.
+	command := name
+	if runtime.GOOS == "linux" && documentParser(name) {
+		limiter, err := exec.LookPath("prlimit")
+		if err != nil {
+			return nil, fmt.Errorf("prlimit is required for document extraction on Linux")
+		}
+		args = append([]string{"--as=1073741824", "--cpu=45", "--fsize=33554432", "--core=0", "--", name}, args...)
+		command = limiter
+	}
+	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.WaitDelay = 2 * time.Second
@@ -86,6 +98,15 @@ func documentCommand(ctx context.Context, dir string, env []string, cap int, nam
 		return nil, fmt.Errorf("%s failed or exceeded its output limit: %w", name, err)
 	}
 	return out.buf.Bytes(), nil
+}
+
+func documentParser(name string) bool {
+	switch name {
+	case "pdfinfo", "pdftotext", "pdftoppm", "tesseract":
+		return true
+	default:
+		return false
+	}
 }
 
 func documentEnv(dir string) []string {

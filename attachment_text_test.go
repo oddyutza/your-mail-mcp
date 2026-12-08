@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 func requireDocumentTools(t *testing.T, names ...string) {
 	t.Helper()
+	if runtime.GOOS == "linux" { names = append(names, "prlimit") }
 	for _, name := range names {
 		if _, err := exec.LookPath(name); err != nil { t.Skipf("%s not installed", name) }
 	}
@@ -33,8 +35,8 @@ func documentFixturePDF() []byte {
 		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
 		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>",
 		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-		stream("Official response number 8036471"),
-		stream("Second page reference number 6248533"),
+		stream("Official response number 1234567"),
+		stream("Second page reference number 7654321"),
 	}
 	var b bytes.Buffer
 	b.WriteString("%PDF-1.4\n")
@@ -74,12 +76,12 @@ func TestAttachmentTextNativePDF(t *testing.T) {
 	defer cancel()
 	got, err := extractDocument(ctx, t.TempDir(), "pdf", documentFixturePDF(), attachmentTextArgs{StartPage:1, PageCount:1, OCR:"never"})
 	if err != nil { t.Fatal(err) }
-	for _, want := range []string{"Page 1 of 2", "native PDF text", "8036471", "start_page=2"} {
+	for _, want := range []string{"Page 1 of 2", "native PDF text", "1234567", "start_page=2"} {
 		if !strings.Contains(got, want) { t.Fatalf("missing %q: %s", want, got) }
 	}
-	if strings.Contains(got, "6248533") { t.Fatal("returned unselected page") }
+	if strings.Contains(got, "7654321") { t.Fatal("returned unselected page") }
 	got, err = extractDocument(ctx, t.TempDir(), "pdf", documentFixturePDF(), attachmentTextArgs{StartPage:2, PageCount:1, OCR:"auto"})
-	if err != nil || !strings.Contains(got, "6248533") { t.Fatalf("second page: %s, %v", got, err) }
+	if err != nil || !strings.Contains(got, "7654321") { t.Fatalf("second page: %s, %v", got, err) }
 }
 
 func TestAttachmentTextOCR(t *testing.T) {
@@ -90,7 +92,7 @@ func TestAttachmentTextOCR(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	if !strings.Contains(string(langs), "ron") || !strings.Contains(string(langs), "eng") { t.Skip("Romanian and English OCR data not installed") }
 	got, err := extractDocument(ctx, t.TempDir(), "pdf", documentFixturePDF(), attachmentTextArgs{StartPage:1, PageCount:1, OCR:"always"})
-	if err != nil || !strings.Contains(got, "8036471") || !strings.Contains(got, "OCR ron+eng") { t.Fatalf("PDF OCR: %s, %v", got, err) }
+	if err != nil || !strings.Contains(got, "1234567") || !strings.Contains(got, "OCR ron+eng") { t.Fatalf("PDF OCR: %s, %v", got, err) }
 	dir := t.TempDir()
 	input := filepath.Join(dir, "fixture.pdf")
 	if err := os.WriteFile(input, documentFixturePDF(), 0600); err != nil { t.Fatal(err) }
@@ -99,7 +101,7 @@ func TestAttachmentTextOCR(t *testing.T) {
 	raw, err := os.ReadFile(prefix+".png")
 	if err != nil { t.Fatal(err) }
 	got, err = extractDocument(ctx, t.TempDir(), "png", raw, attachmentTextArgs{StartPage:1, PageCount:1, OCR:"auto"})
-	if err != nil || !strings.Contains(got, "8036471") { t.Fatalf("image OCR: %s, %v", got, err) }
+	if err != nil || !strings.Contains(got, "1234567") { t.Fatalf("image OCR: %s, %v", got, err) }
 }
 
 func TestAttachmentTextMIMEIntegration(t *testing.T) {
@@ -110,7 +112,7 @@ func TestAttachmentTextMIMEIntegration(t *testing.T) {
 	r, _, err := s.attachmentTextTool(context.Background(), nil, attachmentTextArgs{ID:"official@example.com", Part:3, OCR:"never"})
 	if err != nil { t.Fatal(err) }
 	got := resultText(t, r)
-	for _, want := range []string{untrustedOpen, untrustedClose, "response.pdf", "8036471", "6248533"} {
+	for _, want := range []string{untrustedOpen, untrustedClose, "response.pdf", "1234567", "7654321"} {
 		if !strings.Contains(got, want) { t.Fatalf("missing %q: %s", want, got) }
 	}
 }
