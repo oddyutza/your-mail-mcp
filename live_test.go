@@ -261,21 +261,42 @@ func TestLive(t *testing.T) {
 			t.Fatalf("%s: %v", tool, err)
 		}
 		out := resultText(t, res)
-		if !strings.Contains(out, "UNTRUSTED EMAIL CONTENT") {
-			t.Errorf("%s: response is not wrapped in the untrusted-content markers", tool)
+		if res.IsError {
+			t.Fatalf("%s: MCP tool error: %s", tool, out)
+		}
+		if !strings.HasPrefix(out, untrustedOpen) || !strings.Contains(out, untrustedClose) {
+			t.Fatalf("%s: response is not wrapped in the untrusted-content markers: %s", tool, out)
 		}
 		return out
 	}
 
-	// The ticker runs every 5s in this stack; wait for the seeds to arrive.
+	// The listener can answer before Notmuch has created its database.
+	// An MCP tool error during this readiness probe is not email content.
+	// Once the full mirror and all four messages exist, normal calls below
+	// still require success and the actual untrusted-content delimiters.
+	deadline = time.Now().Add(3 * time.Minute)
+	var lastProbe string
 	for {
-		if strings.Contains(call("count", map[string]any{"query": "*"}), "4") {
-			break
-		}
+		st := call("status", nil)
+		if strings.Contains(st, "full mirror: complete") {
+			res, err := session.CallTool(ctx, &mcp.CallToolParams{Name:"count", Arguments:map[string]any{"query":"*"}})
+			if err != nil { lastProbe = err.Error() } else {
+				lastProbe = resultText(t, res)
+				if !res.IsError {
+					if !strings.HasPrefix(lastProbe, untrustedOpen) || !strings.Contains(lastProbe, untrustedClose) {
+						t.Fatalf("successful count lacks untrusted-content markers: %s", lastProbe)
+					}
+					if strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(lastProbe,untrustedOpen),untrustedClose))=="4" { break }
+				}
+			}
+		} else { lastProbe = st }
 		if time.Now().After(deadline) {
-			t.Fatal("seeded mail never arrived through sync and index")
+			t.Fatalf("seeded mail never arrived through sync and index: %s", lastProbe)
 		}
 		time.Sleep(2 * time.Second)
+	}
+	if out:=call("count",map[string]any{"query":"*"});strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(out,untrustedOpen),untrustedClose))!="4" {
+		t.Fatalf("unexpected count after readiness: %s",out)
 	}
 
 	tools, err := session.ListTools(ctx, nil)
