@@ -533,7 +533,7 @@ func run(ctx context.Context, stdio bool) error {
 	// Independent opt-in document indexing; never mutates the mail mirror.
 	go srv.runDocumentIndexer(ctx)
 
-	m := mcp.NewServer(&mcp.Implementation{Name: "your-mail-mcp", Version: "0.5.1"}, nil)
+	m := mcp.NewServer(&mcp.Implementation{Name: "your-mail-mcp", Version: "1.0.0-rc.1"}, nil)
 	srv.registerTools(m)
 
 	sock := socketPath

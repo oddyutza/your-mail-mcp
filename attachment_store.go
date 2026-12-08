@@ -114,7 +114,7 @@ func (s *Server) documentRemember(ctx context.Context, key, digest, filename str
 	k, d, b := documentSQLText(key), documentSQLText(digest), documentSQLText(row.Body)
 	sql := fmt.Sprintf("INSERT OR IGNORE INTO content(key,digest,body,next_page) VALUES(%s,%s,%s,%d);\n", k,d,b,row.NextPage)
 	sql += fmt.Sprintf("INSERT INTO document_fts(rowid,key,body) SELECT c.rowid,c.key,c.body FROM content c WHERE c.key=%s AND NOT EXISTS(SELECT 1 FROM document_fts f WHERE f.rowid=c.rowid);\n", k)
-	sql += fmt.Sprintf("INSERT INTO sources(message_id,part,first_page,page_count,mode,filename,key) VALUES(%s,%d,%d,%d,%s,%s,%s) ON CONFLICT(message_id,part,first_page,page_count,mode) DO UPDATE SET filename=excluded.filename,key=excluded.key;\n", documentSQLText(a.ID),a.Part,a.StartPage,a.PageCount,documentSQLText(a.OCR),documentSQLText(filename),k)
+	sql += fmt.Sprintf("INSERT INTO sources(message_id,part,first_page,page_count,mode,filename,key) VALUES(%s,%d,%d,%d,%s,%s,%s) ON CONFLICT(message_id,part,first_page,page_count,mode) DO UPDATE SET filename=excluded.filename,key=excluded.key;\n", documentSQLText(a.ID),a.Part,a.StartPage,a.PageCount,documentSQLText(a.OCR),documentSQLText(clipDocumentString(filename,512)),k)
 	return s.documentSQL(ctx,true,sql,nil)
 }
 

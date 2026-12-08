@@ -499,10 +499,14 @@ Set these in the environment of the daemon or the fork's Compose file.
 Use a targeted query first; "*" explicitly opts in to the entire archive.
 The worker waits for the initial mail mirrors to complete, skips active
 syncs and shares the single extraction slot. Each tick processes up to ten
-steps, starting no new step after 25 seconds. It persists its cursor and
-re-scans after an hour when a pass completes; cached ranges avoid OCR on
-unchanged bytes. It does not contact IMAP. Failures are counted in
-attachment_index_status, without logging document content.
+steps, starting no new step after 25 seconds. It persists a stable message-ID
+snapshot (up to 16 MiB) and a cursor, so arrivals cannot shift its position.
+After the initial pass it indexes only changed messages using Notmuch's
+database revision and UUID. A changed exclusion scope, rebuilt database or
+weekly reconciliation triggers a full scan; cached ranges avoid repeat OCR.
+It does not contact IMAP. Failures are counted in attachment_index_status,
+without logging document content. If the snapshot exceeds the limit, use a
+narrower automatic indexing query.
 
 DOCX and XLSX are read as ZIP/XML, without executing macros, formulas or
 external relationships. DOCX extracts main document, header/footer and note
@@ -518,9 +522,11 @@ No new Go dependencies are needed.
 
 ### Build and upgrade
 
-The fork's CI is manual (or runs on a version tag), not on every main push.
+The fork's CI is manual, runs on version tags, or when the CI workflow file
+itself is changed on main (for an explicit release-engineering build).
+Ordinary development commits do not trigger CI.
 Use the CI workflow's Run workflow button once development is complete.
-The manual build targets linux/amd64; version tags retain multi-architecture
+The manual and workflow-change builds target linux/amd64; version tags retain multi-architecture
 builds. Until CI succeeds, build and test in an isolated Compose project
 with independent test volumes. Never run two daemons against the same
 Maildir or Xapian index.

@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"os"
+	"os/exec"
+	"time"
 	"strings"
 	"testing"
 )
@@ -70,6 +73,23 @@ func TestAttachmentIndexProduct(t *testing.T) {
 	if !strings.Contains(got,"a@example.com")||strings.Contains(got,"b@example.com"){t.Fatalf("mail filter: %s",got)}
 	r,err:=s.indexDocumentStep(ctx,documentIndexArgs{Query:"from:office@example.com"})
 	if err!=nil||r.Status!="indexed"{t.Fatalf("incremental: %+v %v",r,err)}
+	// Real Notmuch revision tracking: a frozen snapshot includes both
+	// messages; after a tag change the incremental snapshot includes only
+	// the changed message.
+	dir:=t.TempDir()
+	rev,uuid,err:=s.documentCurrentRevision(ctx,dir)
+	if err!=nil{t.Fatal(err)}
+	state,ids,err:=s.documentBeginSnapshot(ctx,dir,"from:office@example.com",automaticDocumentCursor{},rev,uuid)
+	if err!=nil||len(ids)!=2{t.Fatalf("initial snapshot: %+v %v",ids,err)}
+	state.Revision=rev
+	state.LastFull=time.Now()
+	cmd:=exec.Command("notmuch","tag","+document-revision-test","id:b@example.com")
+	cmd.Env=append(os.Environ(),"NOTMUCH_CONFIG="+config)
+	if b,e:=cmd.CombinedOutput();e!=nil{t.Fatalf("tag fixture: %v: %s",e,b)}
+	newRev,newUUID,err:=s.documentCurrentRevision(ctx,dir)
+	if err!=nil||newRev<=rev||newUUID!=uuid{t.Fatalf("revision: %d %q %v",newRev,newUUID,err)}
+	_,ids,err=s.documentBeginSnapshot(ctx,dir,"from:office@example.com",state,newRev,uuid)
+	if err!=nil||len(ids)!=1||canonicalDocumentID(ids[0])!="b@example.com"{t.Fatalf("incremental snapshot: %+v %v",ids,err)}
 	// SQLite literals and FTS quoting must not treat a search as SQL.
 	expr,err=documentFTSQuery("' OR 1=1; --",true);if err!=nil{t.Fatal(err)}
 	if _,err=s.documentSearch(ctx,expr,10,0);err!=nil{t.Fatal(err)}

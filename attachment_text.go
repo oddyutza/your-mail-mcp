@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -251,7 +252,7 @@ func extractDocument(ctx context.Context, dir, kind string, raw []byte, a attach
 func (s *Server) attachmentTextTool(ctx context.Context, _ *mcp.CallToolRequest, a attachmentTextArgs) (*mcp.CallToolResult, any, error) {
 	if err := normalizeDocumentArgs(&a); err != nil { return nil, nil, err }
 	a.ID = canonicalDocumentID(a.ID)
-	q, err := messageQuery(a.ID)
+	q, err := safeDocumentQuery(a.ID)
 	if err != nil { return nil, nil, err }
 	q, err = s.buildQuery(ctx, q, "", a.IncludeExcluded)
 	if err != nil { return nil, nil, err }
@@ -271,8 +272,20 @@ func (s *Server) attachmentTextTool(ctx context.Context, _ *mcp.CallToolRequest,
 	row,kind,stored,err:=s.extractStoredDocument(ctx,dir,q,documentPart{a.Part,ctype,filename},a,false)
 	if err!=nil{return nil,nil,err}
 	// Keep the paginated payload stable even when storage is unavailable.
-	payload := fmt.Sprintf("Message-ID: %s\nMIME part: %d\nFilename: %s\nFormat: %s\n\n%s", a.ID, a.Part, filename, kind, row.Body)
-	res:=page(payload,a.Offset,byteLimit(a.Limit))
+	payload := strings.ToValidUTF8(fmt.Sprintf("Message-ID: %s\nMIME part: %d\nFilename: %s\nFormat: %s\n\n%s", a.ID, a.Part, filename, kind, row.Body),"�")
+	limit:=byteLimit(a.Limit)
+	// Preserve UTF-8 characters in byte-paginated responses. Invalid caller
+	// offsets are rejected instead of silently shifting the continuation.
+	if a.Offset<len(payload) && !utf8.RuneStart(payload[a.Offset]) {
+		return nil,nil,fmt.Errorf("offset must be at a UTF-8 character boundary")
+	}
+	if a.Offset<len(payload) && limit<len(payload)-a.Offset {
+		end:=a.Offset+limit
+		for end>a.Offset && !utf8.RuneStart(payload[end]){end--}
+		if end==a.Offset{return nil,nil,fmt.Errorf("limit is too small for the next UTF-8 character")}
+		limit=end-a.Offset
+	}
+	res:=page(payload,a.Offset,limit)
 	if !stored && s.index!="" {
 		res.Content=append([]mcp.Content{&mcp.TextContent{Text:"Attachment text extracted, but the local search index was not updated."}},res.Content...)
 	}

@@ -81,7 +81,14 @@ func documentContinuation(body string)int {
 	return n
 }
 func canonicalDocumentID(id string) string {
-	return strings.TrimSuffix(strings.TrimPrefix(id,"<"),">")
+	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(id,"id:"),"<"),">")
+}
+
+func safeDocumentQuery(id string) (string,error) {
+	if len(id)>1024 || strings.ContainsAny(id,"\\\r\n\t") {
+		return "",fmt.Errorf("invalid document message ID")
+	}
+	return messageQuery(id)
 }
 
 // A normal attachment_text request remains usable if optional storage is
@@ -140,7 +147,7 @@ func (s *Server) searchAttachmentsTool(ctx context.Context,_ *mcp.CallToolReques
 		key:=fmt.Sprintf("%s:%d:%s",hit.ID,hit.Part,hit.Digest)
 		check,ok:=verified[key]
 		if !ok {
-			q,e:=messageQuery(hit.ID)
+			q,e:=safeDocumentQuery(hit.ID)
 			if e!=nil{unverified++;continue}
 			if filter!=""{q="("+q+") and ("+filter+")"}
 			q,e=s.buildQuery(ctx,q,a.Account,a.IncludeExcluded)
@@ -156,6 +163,32 @@ func (s *Server) searchAttachmentsTool(ctx context.Context,_ *mcp.CallToolReques
 	result:=map[string]any{"hits":hits,"candidates_checked":len(rows),"filtered_or_unverifiable":unverified,"coverage":"Only extracted/indexed page ranges are searchable. Use index_attachments to expand coverage."}
 	if len(rows)==a.Limit{result["next_offset"]=a.Offset+len(rows)}
 	payload,_:=json.Marshal(result)
+	// Preserve valid JSON and the candidate cursor, even for long snippets
+	// with multibyte characters or JSON escapes. Retry from the first omitted
+	// hit instead of handing the client a truncated JSON object.
+	if len(payload)>maxPayload{
+		// All rows were verified, but none are consumed past the prefix below.
+		prefix:=make([]documentHit,0,len(rows))
+		consumed:=0
+		omitted:=0
+		for i,hit:=range rows {
+			k:=fmt.Sprintf("%s:%d:%s",hit.ID,hit.Part,hit.Digest)
+			if verified[k].valid{
+				candidate:=append(prefix,hit)
+				result["hits"]=candidate
+				result["next_offset"]=a.Offset+i+1
+				b,_:=json.Marshal(result)
+				if len(b)>maxPayload-1024{break}
+				prefix=candidate
+			}else{omitted++}
+			consumed=i+1
+		}
+		result["hits"]=prefix
+		result["candidates_checked"]=consumed
+		result["filtered_or_unverifiable"]=omitted
+		result["next_offset"]=a.Offset+consumed
+		payload,_=json.Marshal(result)
+	}
 	return page(string(payload),0,0),nil,nil
 }
 
@@ -169,6 +202,8 @@ type documentIndexArgs struct {
 	Query string `json:"query" jsonschema:"Explicit Notmuch mail query, e.g. from:office@example.com. Use * only to scan the entire archive."`
 	Account string `json:"account,omitempty"`
 	Cursor documentCursor `json:"cursor,omitempty" jsonschema:"Pass next_cursor from the previous call, with the same query and account."`
+	// Internal only: the automatic worker supplies a stable snapshot ID.
+	snapshotID string
 	MaxSteps int `json:"max_steps,omitempty" jsonschema:"Bound the number of indexing steps, default 5, max 20. A step indexes up to three PDF pages or advances past a message."`
 }
 type documentIndexResult struct {
@@ -196,24 +231,40 @@ func (s *Server) indexDocumentStep(ctx context.Context,a documentIndexArgs)(docu
 	parent:=ctx
 	ctx,cancel:=context.WithTimeout(ctx,documentTimeout);defer cancel()
 	dir,err:=os.MkdirTemp("","your-mail-index-");if err!=nil{return r,err};defer os.RemoveAll(dir)
-	env:=append(documentEnv(dir),"NOTMUCH_CONFIG="+s.nm.config)
-	out,err:=documentCommand(ctx,dir,env,documentMetaCap,"notmuch","search","--format=json","--output=messages","--sort=oldest-first","--limit=1",fmt.Sprintf("--offset=%d",c.Offset),q)
-	if err!=nil{return r,err}
-	var ids []string
-	if err=json.Unmarshal(out,&ids);err!=nil{return r,err}
-	if len(ids)==0{r.Done=true;r.Status="scan_complete";return r,nil}
-	r.ID=canonicalDocumentID(ids[0])
+	if a.snapshotID!="" {
+		r.ID=canonicalDocumentID(a.snapshotID)
+	} else {
+		env:=append(documentEnv(dir),"NOTMUCH_CONFIG="+s.nm.config)
+		out,err:=documentCommand(ctx,dir,env,documentMetaCap,"notmuch","search","--format=json","--output=messages","--sort=oldest-first","--limit=1",fmt.Sprintf("--offset=%d",c.Offset),q)
+		if err!=nil{return r,err}
+		var ids []string
+		if err=json.Unmarshal(out,&ids);err!=nil{return r,err}
+		if len(ids)==0{r.Done=true;r.Status="scan_complete";return r,nil}
+		r.ID=canonicalDocumentID(ids[0])
+	}
 	if c.MessageID!=""&&c.MessageID!=r.ID{c.Part=0;c.Page=0}
-	if len(r.ID)>1024{return r,fmt.Errorf("message ID exceeds document index limit")}
-	mq,err:=messageQuery(r.ID);if err!=nil{return r,err}
-	mq,err=s.buildQuery(ctx,mq,a.Account,false);if err!=nil{return r,err}
-	meta,err:=s.documentMeta(ctx,dir,mq);if err!=nil{return r,err}
+	if len(r.ID)>1024{
+		r.Status="failed";r.Error="message ID exceeds document index limit";r.ID=""
+		r.Next=documentCursor{Offset:c.Offset+1};return r,nil
+	}
+	mq,err:=safeDocumentQuery(r.ID)
+	if err!=nil{
+		r.Status="failed";r.Error="invalid message ID";r.Next=documentCursor{Offset:c.Offset+1};return r,nil
+	}
+	// Reapply the original mail filter, including current exclusion rules.
+	mq="("+mq+") and ("+q+")"
+	meta,err:=s.documentMeta(ctx,dir,mq)
+	if err!=nil{
+		if parent.Err()!=nil{return r,parent.Err()}
+		r.Status="failed";r.Error="could not read message MIME structure: "+err.Error()
+		r.Next=documentCursor{Offset:c.Offset+1};return r,nil
+	}
 	parts,err:=documentParts(meta);if err!=nil{return r,err}
 	for _,p:=range parts{
 		if p.Part<c.Part{continue}
 		start:=1
 		if p.Part==c.Part&&c.Page>0{start=c.Page}
-		r.Part=p.Part;r.Filename=p.Filename
+		r.Part=p.Part;r.Filename=clipDocumentString(p.Filename,512)
 		args:=attachmentTextArgs{ID:r.ID,Part:p.Part,StartPage:start,PageCount:3,OCR:"auto"}
 		row,_,_,e:=s.extractStoredDocument(ctx,dir,mq,p,args,true)
 		if e!=nil{
@@ -232,6 +283,12 @@ func (s *Server) indexDocumentStep(ctx context.Context,a documentIndexArgs)(docu
 	return r,nil
 }
 
+func clipDocumentString(s string, maxRunes int) string {
+	r:=[]rune(s)
+	if len(r)>maxRunes{return string(r[:maxRunes])+"…"}
+	return s
+}
+
 func(s *Server) indexAttachmentsTool(ctx context.Context,_ *mcp.CallToolRequest,a documentIndexArgs)(*mcp.CallToolResult,any,error){
 	if a.MaxSteps==0{a.MaxSteps=5}
 	if a.MaxSteps<1||a.MaxSteps>20{return nil,nil,fmt.Errorf("max_steps must be 1..20")}
@@ -246,7 +303,10 @@ func(s *Server) indexAttachmentsTool(ctx context.Context,_ *mcp.CallToolRequest,
 			if len(steps)==0{return nil,nil,err}
 			stopped=err.Error();break
 		}
-		steps=append(steps,r)
+		candidate:=append(steps,r)
+		preview,_:=json.Marshal(map[string]any{"done":r.Done,"next_cursor":r.Next,"steps":candidate,"stopped":"response budget exhausted"})
+		if len(preview)>maxPayload-1024{stopped="response budget exhausted; continue using next_cursor";break}
+		steps=candidate
 		a.Cursor=r.Next
 		if r.Done{done=true;break}
 	}
@@ -262,70 +322,10 @@ func(s *Server) attachmentIndexStatusTool(ctx context.Context,_ *mcp.CallToolReq
 	result:=map[string]any{"counts":rows[0],"automatic_query":os.Getenv("ATTACHMENT_INDEX_QUERY"),"coverage":"Indexed ranges only; not a count of all attachments."}
 	if f,e:=os.Stat(s.documentDBPath());e==nil{result["database_bytes"]=f.Size()}
 	if path:=s.documentDBPath();path!="" {
-		if raw,e:=os.ReadFile(filepath.Join(filepath.Dir(path),"cursor.json"));e==nil&&len(raw)<=8192{
+		if raw,e:=documentReadFile(filepath.Join(filepath.Dir(path),"cursor.json"),65536);e==nil{
 			var state any;if json.Unmarshal(raw,&state)==nil{result["automatic_cursor"]=state}
 		}
 	}
 	out,_:=json.Marshal(result);return page(string(out),0,0),nil,nil
 }
 
-type automaticDocumentCursor struct{
-	Query string `json:"query"`
-	Cursor documentCursor `json:"cursor"`
-	LastStatus string `json:"last_status"`
-	LastUpdate time.Time `json:"last_update"`
-	Failures int `json:"failures"`
-}
-
-// Automatic indexing is opt-in. It scans oldest first in small resumable
-// steps, then repeats the scan to catch late-arriving messages. It never
-// runs against an active sync and has no access to the IMAP provider.
-func(s *Server) runDocumentIndexer(ctx context.Context){
-	query:=strings.TrimSpace(os.Getenv("ATTACHMENT_INDEX_QUERY"))
-	if query==""||s.documentDBPath()==""{return}
-	interval:=30*time.Second
-	if v:=os.Getenv("ATTACHMENT_INDEX_INTERVAL");v!=""{
-		d,e:=time.ParseDuration(v);if e!=nil||d<15*time.Second{fmt.Fprintln(os.Stderr,"attachment index: invalid interval (minimum 15s)");return};interval=d
-	}
-	dir:=filepath.Dir(s.documentDBPath())
-	if e:=os.MkdirAll(dir,0700);e!=nil{fmt.Fprintln(os.Stderr,"attachment index: cannot create index directory");return}
-	path:=filepath.Join(dir,"cursor.json")
-	state:=automaticDocumentCursor{Query:query}
-	if raw,e:=os.ReadFile(path);e==nil&&len(raw)<=8192{
-		var old automaticDocumentCursor
-		if json.Unmarshal(raw,&old)==nil&&old.Query==query{state=old}
-	}
-	ticker:=time.NewTicker(interval);defer ticker.Stop()
-	for{
-		select{case <-ctx.Done():return;case <-ticker.C:}
-		if s.syncBusy!=nil&&s.syncBusy(){continue}
-		ready:=len(s.cfg.Accounts)>0
-		status:=s.status()
-		for _,account:=range s.cfg.Accounts{if !status[account.Name].Complete{ready=false}}
-		if !ready{continue}
-		// After a full pass, wait an hour before re-scanning cached ranges.
-		if state.LastStatus=="scan_complete"&&time.Since(state.LastUpdate)<time.Hour{continue}
-		started:=time.Now()
-		// Native text/cache hits are cheap. Process up to ten steps per
-		// tick, with a soft wall budget; each individual step has its own
-		// hard deadline. Persist progress after each step.
-		for i:=0;i<10&&time.Since(started)<25*time.Second;i++{
-			if ctx.Err()!=nil{return}
-			if s.syncBusy!=nil&&s.syncBusy(){break}
-			r,e:=s.indexDocumentStep(ctx,documentIndexArgs{Query:query,Cursor:state.Cursor})
-			if e!=nil{
-				if !errors.Is(e,errDocumentBusy)&&ctx.Err()==nil{fmt.Fprintln(os.Stderr,"attachment index: step failed")}
-				break
-			}
-			state.Cursor=r.Next;state.LastStatus=r.Status;state.LastUpdate=time.Now().UTC()
-			if r.Status=="failed"{state.Failures++;fmt.Fprintln(os.Stderr,"attachment index: one attachment could not be indexed")}
-			if r.Done{state.Cursor=documentCursor{}}
-			payload,_:=json.Marshal(state)
-			f,e:=os.CreateTemp(dir,"cursor-");if e!=nil{break}
-			tmp:=f.Name();_,e=f.Write(payload);closeErr:=f.Close()
-			if e==nil&&closeErr==nil{e=os.Rename(tmp,path)}
-			_ = os.Remove(tmp)
-			if e!=nil||closeErr!=nil||r.Done{break}
-		}
-	}
-}
