@@ -80,8 +80,8 @@ func TestHTTPModernDiscoveryAndCalls(t *testing.T) {
 	}
 	var tools mcp.ListToolsResult
 	decodeHTTPRPCResult(t, call("tools/list", map[string]any{}, true), &tools)
-	if len(tools.Tools) != 12 {
-		t.Fatalf("got %d tools without initialization, want 12", len(tools.Tools))
+	if len(tools.Tools) != 15 {
+		t.Fatalf("got %d tools without initialization, want 15", len(tools.Tools))
 	}
 	var status mcp.CallToolResult
 	decodeHTTPRPCResult(t, call("tools/call", map[string]any{"name": "status", "arguments": map[string]any{}}, true), &status)

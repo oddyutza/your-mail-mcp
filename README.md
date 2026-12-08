@@ -291,7 +291,7 @@ box needs hardening before it holds your mail. Both are in
 
 ## The tools
 
-Twelve tools, with read-only access to email:
+Fifteen tools, with read-only access to email:
 
 | Tool | What it does |
 |---|---|
@@ -306,7 +306,10 @@ Twelve tools, with read-only access to email:
 | `refresh` | Sync every folder of one account or all accounts now, then reindex. Waits up to 20 seconds; if the pass is still running it says so. |
 | `status` | Sync health per account: first-sync completion, last sync, messages indexed, errors and backoff. |
 | `attachment` | One attachment or MIME part of a message, by part number from `show`. Images inline, text (JSON and XML included) as a marked block, other binaries as a signed download link. |
-| `attachment_text` | Extract native PDF text or OCR PDF pages and BMP/JPEG/PNG attachments locally, using Romanian and English. Returns page and extraction method; no download link needed. |
+| `attachment_text` | Extract and cache PDF, BMP, JPEG, PNG, DOCX and XLSX contents locally. |
+| `search_attachments` | Full-text search over cached document ranges, with optional Notmuch filters. |
+| `index_attachments` | Incrementally index bounded attachment batches for an explicit mail query. |
+| `attachment_index_status` | Report cached ranges, source references and automatic indexer progress. |
 
 `search`, `ids`, `files` and `count` take a notmuch query (`from:`, `to:`,
 `subject:`, `tag:`, `folder:`, `date:2026-01-01..2026-06-30`, combined with
@@ -440,4 +443,91 @@ order of how much each buys you.
 
 `attachment_text` takes a message `id` and MIME `part` from `show`. PDF options: `start_page` (default 1), `page_count` (default 3, max 10), and `ocr` (`auto`, `never`, `always`). Auto uses native PDF text first and OCR on pages with fewer than 20 letters/digits; use `always` for mixed image/text pages. Image OCR supports BMP, JPEG and PNG. Results label the page and method; verify OCR numbers and names against the original. `offset` and `limit` page the response for an unchanged selection. Subsequent PDF page ranges use `start_page`. Junk/trash are excluded by default.
 
-Extraction is on demand, local and ephemeral: no attachment index or cache, no changes to Maildir, Xapian, OAuth or IMAP. One concurrent extraction, 20 MiB input, 20 megapixel source images, a 60-second deadline, bounded command output, and a 2000px PDF raster edge. On Linux, `prlimit` also enforces 1 GiB of virtual address space, 45 CPU seconds and a 32 MiB file-size limit per native parser process, with core dumps disabled. It is required for extraction on Linux (included in the image via util-linux); non-Linux installations retain the existing deadline and output limits. These limits are not a filesystem or network sandbox; keep the image patched and use container resource limits appropriate to the deployment. Bare-metal installs need Poppler (`pdfinfo`, `pdftotext`, `pdftoppm`), Tesseract and Romanian/English language data for OCR.
+Extraction is on demand and local. The decoded text is cached separately under INDEX; Maildir, Xapian, OAuth and IMAP are not changed. One concurrent extraction, 20 MiB input, 20 megapixel source images, a 60-second deadline, bounded command output, and a 2000px PDF raster edge. On Linux, `prlimit` also enforces 1 GiB of virtual address space, 45 CPU seconds and a 32 MiB file-size limit per native parser process, with core dumps disabled. It is required for extraction on Linux (included in the image via util-linux); non-Linux installations retain the existing deadline and output limits. These limits are not a filesystem or network sandbox; keep the image patched and use container resource limits appropriate to the deployment. Bare-metal installs need Poppler (`pdfinfo`, `pdftotext`, `pdftoppm`), Tesseract and Romanian/English language data for OCR.
+
+
+### ITLS attachment index
+
+The fork adds SQLite FTS5 with accent-insensitive matching, and SHA-256 deduplication
+of identical attachment bytes with identical extraction settings. Extracting a
+document through attachment_text automatically adds the selected range to the
+local index. If the optional index cannot be written, direct extraction still
+returns text and warns that it was not indexed.
+
+The default database lives under INDEX/attachment-index-v1/documents.sqlite3
+(in the Docker index volume). It holds extracted private mail contents, so
+protect its files and backups like the Maildir. Search results are checked
+against the current message and decoded MIME-part hash; removed, excluded or
+changed messages are not returned. Stale rows can remain on disk, and the
+index is not a deletion-synchronized archive. To discard all cached document
+text, stop the daemon and remove **only** the attachment-index-v1 directory.
+Do not delete the index volume. The store is capped at approximately 1 GiB
+of database pages; SQLite's temporary files and journals may add overhead.
+No silent eviction is performed.
+
+Examples (tool arguments):
+
+- attachment_text: {"id":"message@example.com","part":5,"ocr":"auto"}
+- search_attachments: {"text":"strada bujorului","query":"from:office@example.com","limit":10}
+- index_attachments: {"query":"from:office@example.com"}
+- attachment_index_status: {}
+
+search_attachments uses literal words joined by AND, or a single phrase
+when phrase=true. Results have message_id, part, first_page and extraction
+mode. Use next_offset to continue; an empty filtered page is not necessarily
+the end. Search covers only stored ranges, not all attachments, and OCR can
+misrecognize words and numbers. Different extraction modes or overlapping
+PDF page ranges can yield more than one hit for a document.
+
+index_attachments is explicitly incremental: each step processes a range of up to
+three PDF pages or advances past a message. The default batch is five steps,
+with max_steps up to 20 and a 45-second call deadline. Pass next_cursor
+unchanged with the original query and account until done=true. A failed
+attachment step identifies the failure and offers a cursor to skip it;
+storage failures and caller cancellation do not advance the cursor. The cursor is
+based on oldest-first message ordering; if the mirror changes during a
+scan, repeat the scan to catch late arrivals. Junk/trash are excluded.
+
+Optional automatic indexing (disabled by default):
+
+```dotenv
+ATTACHMENT_INDEX_QUERY=from:office@example.com
+ATTACHMENT_INDEX_INTERVAL=30s
+```
+
+Set these in the environment of the daemon or the fork's Compose file.
+Use a targeted query first; "*" explicitly opts in to the entire archive.
+The worker waits for the initial mail mirrors to complete, skips active
+syncs and shares the single extraction slot. Each tick processes up to ten
+steps, starting no new step after 25 seconds. It persists its cursor and
+re-scans after an hour when a pass completes; cached ranges avoid OCR on
+unchanged bytes. It does not contact IMAP. Failures are counted in
+attachment_index_status, without logging document content.
+
+DOCX and XLSX are read as ZIP/XML, without executing macros, formulas or
+external relationships. DOCX extracts main document, header/footer and note
+text; XLSX extracts worksheet names, cell references, stored values, shared
+strings and formula text. Office files have one logical page; graphical
+content, legacy DOC/XLS, presentation files and formatted Excel date values
+are not rendered. XML expansion is limited to 8 MiB per entry and 32 MiB
+per request; extracted Office text is capped at 256 KiB. Large files or
+unsupported structures fail explicitly.
+
+Bare-metal installations additionally require sqlite3 with FTS5 support.
+No new Go dependencies are needed.
+
+### Build and upgrade
+
+The fork's CI is manual (or runs on a version tag), not on every main push.
+Use the CI workflow's Run workflow button once development is complete.
+The manual build targets linux/amd64; version tags retain multi-architecture
+builds. Until CI succeeds, build and test in an isolated Compose project
+with independent test volumes. Never run two daemons against the same
+Maildir or Xapian index.
+
+The fork Compose file defaults to ghcr.io/oddyutza/your-mail-mcp:latest;
+YOUR_MAIL_MCP_IMAGE can select a pinned image. Existing deployments should
+change only the image reference after validation and retain the same
+volumes, accounts configuration, OAuth passphrase, port and public URL.
+Keep the original image available for rollback. The attachment store can
+remain on disk when rolling back; the upstream image does not use it.

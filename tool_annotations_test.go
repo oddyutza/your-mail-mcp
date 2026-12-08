@@ -37,8 +37,8 @@ func TestToolAnnotationsDescribeSideEffects(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(tools.Tools) != 12 {
-				t.Fatalf("got %d tools, want 12", len(tools.Tools))
+			if len(tools.Tools) != 15 {
+				t.Fatalf("got %d tools, want 15", len(tools.Tools))
 			}
 			for _, tool := range tools.Tools {
 				a := tool.Annotations
@@ -46,7 +46,7 @@ func TestToolAnnotationsDescribeSideEffects(t *testing.T) {
 					t.Errorf("tool %s has no side-effect annotations", tool.Name)
 					continue
 				}
-				writes := tool.Name == "refresh" || (tool.Name == "attachment" && publicURL == "")
+				writes := tool.Name == "refresh" || tool.Name == "attachment_text" || tool.Name == "index_attachments" || (tool.Name == "attachment" && publicURL == "")
 				if a.ReadOnlyHint == writes {
 					t.Errorf("tool %s readOnlyHint = %v, want %v", tool.Name, a.ReadOnlyHint, !writes)
 				}

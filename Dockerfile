@@ -9,7 +9,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/your-mail-mcp .
 FROM debian:trixie-slim
 LABEL io.modelcontextprotocol.server.name="io.github.wildsurfer/your-mail-mcp"
 RUN apt-get update \
- && apt-get install -y --no-install-recommends isync notmuch w3m ca-certificates util-linux poppler-utils tesseract-ocr tesseract-ocr-ron tesseract-ocr-eng \
+ && apt-get install -y --no-install-recommends isync notmuch w3m ca-certificates util-linux sqlite3 poppler-utils tesseract-ocr tesseract-ocr-ron tesseract-ocr-eng \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/your-mail-mcp /usr/local/bin/your-mail-mcp
 ENV MAILDIR=/mail INDEX=/index CONFIG=/config/accounts.json LISTEN_ADDR=:8080

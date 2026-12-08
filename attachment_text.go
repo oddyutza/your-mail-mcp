@@ -123,10 +123,14 @@ func documentKind(ctype string, raw []byte) string {
 	case bytes.HasPrefix(raw, []byte("\x89PNG\r\n\x1a\n")): kind = "png"
 	case bytes.HasPrefix(raw, []byte{0xff, 0xd8, 0xff}): kind = "jpeg"
 	case bytes.HasPrefix(raw, []byte("BM")): kind = "bmp"
+	case bytes.HasPrefix(raw, []byte("PK\x03\x04")): kind = officeKind(raw)
 	}
 	if ct == "application/octet-stream" { return kind }
+	if ct == "application/zip" && (kind == "docx" || kind == "xlsx") { return kind }
 	switch kind {
 	case "pdf": if ct == "application/pdf" { return kind }
+	case "docx": if ct == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" { return kind }
+	case "xlsx": if ct == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" { return kind }
 	case "png": if ct == "image/png" { return kind }
 	case "jpeg": if ct == "image/jpeg" || ct == "image/jpg" { return kind }
 	case "bmp": if ct == "image/bmp" || ct == "image/x-bmp" || ct == "image/x-ms-bmp" || ct == "image/x-windows-bmp" { return kind }
@@ -185,6 +189,11 @@ func documentOCR(ctx context.Context, dir, path string) (string, error) {
 
 func extractDocument(ctx context.Context, dir, kind string, raw []byte, a attachmentTextArgs) (string, error) {
 	if len(raw) > documentInputCap { return "", fmt.Errorf("attachment exceeds 20 MiB") }
+	if kind == "docx" || kind == "xlsx" {
+		if a.StartPage != 1 { return "", fmt.Errorf("office documents have one logical page") }
+		if a.OCR == "always" { return "", fmt.Errorf("OCR is not supported for office documents") }
+		return officeText(ctx, raw, kind)
+	}
 	if kind != "pdf" {
 		if a.StartPage != 1 { return "", fmt.Errorf("images have only one page") }
 		if a.OCR == "never" { return "", fmt.Errorf("image requires OCR; use auto or always") }
@@ -241,30 +250,31 @@ func extractDocument(ctx context.Context, dir, kind string, raw []byte, a attach
 
 func (s *Server) attachmentTextTool(ctx context.Context, _ *mcp.CallToolRequest, a attachmentTextArgs) (*mcp.CallToolResult, any, error) {
 	if err := normalizeDocumentArgs(&a); err != nil { return nil, nil, err }
+	a.ID = canonicalDocumentID(a.ID)
 	q, err := messageQuery(a.ID)
 	if err != nil { return nil, nil, err }
 	q, err = s.buildQuery(ctx, q, "", a.IncludeExcluded)
 	if err != nil { return nil, nil, err }
 	select {
 	case documentSlot <- struct{}{}: defer func(){ <-documentSlot }()
-	default: return nil, nil, fmt.Errorf("document extractor busy; retry after the current request")
+	default: return nil, nil, errDocumentBusy
 	}
 	ctx, cancel := context.WithTimeout(ctx, documentTimeout)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "your-mail-document-")
 	if err != nil { return nil, nil, err }
 	defer os.RemoveAll(dir)
-	env := append(documentEnv(dir), "NOTMUCH_CONFIG="+s.nm.config)
-	meta, err := documentCommand(ctx, dir, env, documentMetaCap, "notmuch", "show", "--format=json", "--body=true", "--entire-thread=false", q)
+	meta, err := s.documentMeta(ctx, dir, q)
 	if err != nil { return nil, nil, err }
 	ctype, filename := partContentType(meta, a.Part)
 	if ctype == "" { return nil, nil, fmt.Errorf("message or MIME part not found (or excluded)") }
-	raw, err := documentCommand(ctx, dir, env, documentInputCap, "notmuch", "show", fmt.Sprintf("--part=%d", a.Part), "--format=raw", q)
-	if err != nil { return nil, nil, err }
-	kind := documentKind(ctype, raw)
-	if kind == "" { return nil, nil, fmt.Errorf("unsupported attachment; expected PDF, BMP, JPEG or PNG with matching file signature") }
-	txt, err := extractDocument(ctx, dir, kind, raw, a)
-	if err != nil { return nil, nil, err }
-	payload := fmt.Sprintf("Message-ID: %s\nMIME part: %d\nFilename: %s\nFormat: %s\n\n%s", a.ID, a.Part, filename, kind, txt)
-	return page(payload, a.Offset, byteLimit(a.Limit)), nil, nil
+	row,kind,stored,err:=s.extractStoredDocument(ctx,dir,q,documentPart{a.Part,ctype,filename},a,false)
+	if err!=nil{return nil,nil,err}
+	// Keep the paginated payload stable even when storage is unavailable.
+	payload := fmt.Sprintf("Message-ID: %s\nMIME part: %d\nFilename: %s\nFormat: %s\n\n%s", a.ID, a.Part, filename, kind, row.Body)
+	res:=page(payload,a.Offset,byteLimit(a.Limit))
+	if !stored && s.index!="" {
+		res.Content=append([]mcp.Content{&mcp.TextContent{Text:"Attachment text extracted, but the local search index was not updated."}},res.Content...)
+	}
+	return res,nil,nil
 }

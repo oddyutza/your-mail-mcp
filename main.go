@@ -530,6 +530,8 @@ func run(ctx context.Context, stdio bool) error {
 	// Not runTicker: a manual refresh resets the schedule, so that a pass
 	// asked for by hand is not followed by a scheduled one moments later.
 	go runResettableTicker(ctx, e.SyncInterval, syncer.kick, sync)
+	// Independent opt-in document indexing; never mutates the mail mirror.
+	go srv.runDocumentIndexer(ctx)
 
 	m := mcp.NewServer(&mcp.Implementation{Name: "your-mail-mcp", Version: "0.5.1"}, nil)
 	srv.registerTools(m)

@@ -130,8 +130,8 @@ func TestEndToEndRegisterAuthorizeTokenCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 12 {
-		t.Errorf("got %d tools, want 12", len(tools.Tools))
+	if len(tools.Tools) != 15 {
+		t.Errorf("got %d tools, want 15", len(tools.Tools))
 	}
 
 	// Every parameter carries its own description, from the jsonschema tag on

@@ -429,8 +429,8 @@ func TestServeSocketAnswersToolsList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Tools) != 12 {
-		t.Fatalf("want 12 tools over the socket, got %d", len(res.Tools))
+	if len(res.Tools) != 15 {
+		t.Fatalf("want 15 tools over the socket, got %d", len(res.Tools))
 	}
 
 	// IOTransport does not propagate ctx cancellation on its own, so
